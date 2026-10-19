@@ -163,21 +163,24 @@ Jellyfin **đã có sẵn hạ tầng fuzzing trong repo** (`fuzz/`): dùng **AF
 | **apphost — deviceId** | `ref/jellyfin-web/src/components/apphost.js` (`getDeviceId`, key `_deviceId2` lưu qua `appSettings`) | **deviceId được lưu bền và chia sẻ giữa các tab** cùng trình duyệt → mọi tab cùng account A trùng `(Client, DeviceId, UserId)` |
 | **playbackmanager** | `ref/jellyfin-web/src/components/playback/playbackmanager.js` | Xử lý phát và báo cáo start/progress/stop |
 
-### 3.4 Giả thuyết ban đầu (chưa kết luận)
-Do `deviceId` được web lưu trong `appSettings`/`localStorage` nên **các tab của cùng một trình duyệt dùng chung một `DeviceId`**. Với session key `= Client + DeviceId + UserId`, **nhiều tab account A → cùng một session** trên server. Khi một tab báo `stop/pause` (`POST /Sessions/Playing/Stopped`), `SessionManager.OnPlaybackStopped` **xoá `NowPlayingItem`** của session dùng chung và phát sự kiện `PlaybackStopped` qua WebSocket → **mọi tab cùng session nhận cùng trạng thái** ⇒ có thể là nguyên nhân khiến tất cả tab cùng account A "lỗi".
+### 3.4 Kết luận đã kiểm chứng (thay cho giả thuyết trước đây)
 
-> Đây mới là **giả thuyết**. Cần kiểm chứng bằng log server + log trình duyệt, và kiểm tra ảnh hưởng tới client khác.
+Giả thuyết ban đầu (§3.4 cũ) đã được **kiểm chứng bằng issue tracker + mã nguồn v12.2** và **không được coi là lỗi**:
 
-### 3.5 Định hướng fuzz (sơ bộ — sẽ chốt sau 20/10)
-- **Ưu tiên tận dụng harness sẵn có** trong `fuzz/` và **mở rộng fuzz target** cho các parser trong module liên quan, ví dụ:
-  - `Emby.Naming/*` (parser tên file media: phim/series/nhạc).
-  - `src/Jellyfin.LiveTv/TunerHosts/M3uParser.cs` (parser danh sách kênh `.m3u`).
-  - `MediaBrowser.MediaEncoding/Subtitles/SubtitleEditParser.cs`, `SubtitleEncoder.cs` (parser phụ đề).
-  - `MediaBrowser.LocalMetadata/Parsers/PlaylistXmlParser.cs` (parser playlist XML).
-  - Các parser metadata XML/NFO (`MediaBrowser.XbmcMetadata/...`).
-  - `Emby.Server.Implementations/Data/SqliteItemRepository` (parse chuỗi ảnh) và `Jellyfin.Api/Middleware/UrlDecodeQueryFeature` (đã có target).
-- **Quy trình dự kiến**: chọn 1 fuzz target → viết/điều chỉnh harness (SharpFuzz) → seed corpus → chạy AFL++ → thu crash/hang → **minimize input tái hiện** → phân tích nguyên nhân (RCA).
-- **Tiêu chí pass/fail & giả định** sẽ được trình bày trong báo cáo chính thức (Phần D/E).
+- **~50 truy vấn** trên `jellyfin/jellyfin` và `jellyfin/jellyfin-web` **không** tìm thấy issue nào phản ánh đúng kịch bản nhiều-tab pause/stop. Issue gần nhất ([#11755](https://github.com/jellyfin/jellyfin/issues/11755) — 2 tab cùng WS URL/`deviceId`) bị đóng `not_planned`; PR fix ([#14494](https://github.com/jellyfin/jellyfin/pull/14494)) chỉ cải thiện cách map WebSocket→session, **không** thay đổi mô hình.
+- **Mã nguồn cho thấy thiết kế có chủ đích**: session key `= Client + DeviceId + UserId` kèm comment bảo mật (`SessionManager.cs:478-482`); web client **cố ý** lưu `deviceId` bền vào localStorage (`apphost.js:138-149`) ⇒ mọi tab cùng trình duyệt dùng chung một session; `SessionInfo` có **một** `NowPlayingItem`/`PlayState` cho cả session nên stop/pause ở một tab được đẩy lại mọi tab.
+
+→ **Kết luận: hành vi nhiều-tab là TÍNH NĂNG (by design / hệ quả thiết kế), không phải lỗi.** Chi tiết lập luận & bảng bằng chứng: `docs/tim-kiem-issue-phan-dinh.md`.
+
+### 3.5 Định hướng fuzz (đã sát định — hướng hộp đen trước)
+
+Kịch bản nhiều-tab (§3.1) **không** được chọn làm fuzz target (hàm trạng thái, by design); nó chỉ còn là minh họa test tích hợp. Phạm vi fuzz được sát định lại theo hướng **hộp đen trước**, xuất phát từ bề mặt **"Nạp file media vào thư viện"** (thả file vào thư mục library + `POST /Library/Refresh` + oracle: crash/treo/5xx/log):
+
+1. **Hợp đen**: sinh corpus **tên file/thư mục/cấu trúc** (lõi) + **mutate nội dung file** bằng radamsa/zzuf → thả vào thư viện local → quan sát oracle → thu hẹp reproducer.
+2. **Hộp trắng (RCA)**: reproducer là tên file/thư mục → viết harness SharpFuzz cho **`Emby.Naming`** (`VideoResolver`, `EpisodePathParser`, `SeasonPathParser`, `SeriesPathParser`, `CleanStringParser`, `VideoListResolver`, `StackResolver`) — tận dụng hạ tầng `fuzz/` sẵn có.
+3. **Backlog** (không thuộc luồng chính đợt này): JSON Converters (F), `SubtitleEditParser` (B), XML/NFO (C), Backup (G).
+
+→ Thiết kế experiment chi tiết (biến fuzz, corpus seed, oracle, quy trình RCA, tiêu chí pass/fail): **`docs/pham-vi-fuzz-nap-file-media.md`**. Tiêu chí pass/fail & kịch bản sẽ được trình bày trong báo cáo chính thức (Phần D/E).
 
 ---
 
@@ -189,6 +192,7 @@ Do `deviceId` được web lưu trong `appSettings`/`localStorage` nên **các t
 - Chốt phiên bản repo = release **`v12.2`**.
 - Nghiên cứu tổng quan kỹ thuật **Fuzz Testing** và hạ tầng fuzz có sẵn (`fuzz/`, SharpFuzz + AFL++).
 - Ghi nhận một hành vi bất thường (manual test) và **khoanh vùng module/service liên quan**.
+- **Phân định hành vi nhiều-tab là by design** (tra cứu issue tracker + đối chiếu mã nguồn v12.2) và **sát định lại phạm vi fuzz** theo hướng hộp đen — nạp file media vào thư viện (`docs/tim-kiem-issue-phan-dinh.md`, `docs/pham-vi-fuzz-nap-file-media.md`).
 
 **Kế hoạch tiếp theo (tới 20/10)**
 - Chốt **phạm vi chính thức** (module/API fuzz target), giả định, tiêu chí pass/fail.
